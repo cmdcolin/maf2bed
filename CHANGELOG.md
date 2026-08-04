@@ -1,3 +1,11 @@
+# v0.5.1
+
+No change to how MAF is converted; `maf2bed` behaves exactly as in v0.5.0.
+
+- Add `release.sh`, which tags, pushes and publishes in one step, so a version
+  cannot reach crates.io without a matching tag on GitHub
+- Exclude `release.sh` from the packaged crate
+
 # v0.5.0
 
 Output is byte-identical to v0.4.1 except on the inputs listed below, which
