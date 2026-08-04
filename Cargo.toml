@@ -5,6 +5,7 @@ edition = "2021"
 description = "Converts multiple alignment format (MAF) files to a BED format for tabixing. Used with jbrowse-plugin-mafviewer"
 license = "MIT"
 repository = "https://github.com/cmdcolin/maf2bed"
+exclude = ["release.sh"]
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
