@@ -1,3 +1,55 @@
-# v0.3.0
+# v0.5.0
+
+Output is byte-identical to v0.4.1 except on the inputs listed below, which
+the previous versions got wrong.
+
+Bug fixes:
+
+- Find `score=` anywhere among the `a` line's `key=value` pairs. The format
+  allows them in any order, so `a pass=2 score=1234` scored 0
+- Parse coordinates as `u64`. As `i32` the parse failed past 2.1Gb and the
+  block was dropped with no diagnostic
+- Parse the score as `f64`. `f32` carries ~7 significant digits, so
+  `score=123456789` came back out as `123456790`
+- Flip a reverse-strand reference row to forward coordinates. In MAF a `-`
+  row's start is measured on the reverse complement of the source, so using
+  it directly placed the block at the wrong locus. Column 6 still reports the
+  row exactly as the MAF had it
+- Exit cleanly when stdout is closed, e.g. `maf2bed hg38 | head`, rather than
+  panicking with `failed printing to stdout: Broken pipe`
+- Place a block holding several reference rows, as `--dupeMode all` produces,
+  at the first of them rather than at an arbitrary paralog
+- Accept `-h` alongside `--help`
+
+Performance, roughly 2.5x:
+
+- Lock and buffer stdin/stdout. `io::stdout()` is a `LineWriter`, so it was
+  flushing on every newline
+- Read lines into one reused byte buffer rather than allocating a `String`
+  each, and pack rows straight into a reused `Vec<u8>` rather than
+  `Vec<&str>` + `join(":")` + `Vec<String>` + `join(",")`
+- Copy the alignment text wholesale instead of scanning it for separators a
+  byte at a time
+
+On an 889MB MAF this cuts `read` syscalls 29x and `write` syscalls 181x.
+
+# v0.4.1
+
+Never released to crates.io; its fixes ship in v0.5.0. There was no v0.4.0.
+
+- Fix score being shifted by one block, so a block was printed with its
+  successor's score
+- Fix blocks that never mention the reference assembly being emitted at the
+  previous block's coordinates, rather than skipped
+
+# v0.3.0 (2023-12-21)
 
 - Fix issue where some `a` blocks have no 'score'
+
+# v0.2.0 (2023-11-02)
+
+- Print usage when run with no arguments or with `--help`
+
+# v0.1.0 (2023-11-02)
+
+- Initial release

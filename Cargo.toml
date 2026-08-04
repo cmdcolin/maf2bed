@@ -1,9 +1,10 @@
 [package]
 name = "maf2bed"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2021"
 description = "Converts multiple alignment format (MAF) files to a BED format for tabixing. Used with jbrowse-plugin-mafviewer"
 license = "MIT"
+repository = "https://github.com/cmdcolin/maf2bed"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
