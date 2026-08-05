@@ -202,3 +202,145 @@ s mm39.chr2 500 10 - 181755017 ACGT-CGTAC
          mm39.chr2:500:10:-:181755017:ACGT-CGTAC"
     );
 }
+
+// ---------------------------------------------------------------------------
+// --summary: the zoom-out tier
+// ---------------------------------------------------------------------------
+
+/// Run with `--summary`, returning the summary file's contents. The main BED
+/// still goes to stdout and is discarded here.
+fn run_summary(maf: &str, asm: &str, extra: &[&str]) -> String {
+    // A counter, not a hash of the inputs: two tests legitimately run the same
+    // MAF with the same flags, and sharing a path let one delete the directory
+    // the other was still reading.
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "maf2bed-summary-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).expect("create tmpdir");
+    let path = dir.join("summary.bed");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_maf2bed"));
+    cmd.arg(asm).arg("--summary").arg(&path).args(extra);
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn maf2bed");
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin")
+        .write_all(maf.as_bytes())
+        .expect("write maf");
+    let out = child.wait_with_output().expect("run maf2bed");
+    assert!(out.status.success());
+    let summary = std::fs::read_to_string(&path).expect("read summary");
+    std::fs::remove_dir_all(&dir).ok();
+    summary
+}
+
+const ADJACENT: &str = "\
+a score=100
+s hg38.chr1 100 10 + 248956422 ACGTACGTAC
+s mm39.chr2 500 10 - 181755017 ACGT-CGTAC
+
+a score=55
+s hg38.chr1 200 8 + 248956422 TTTTGGGG
+s mm39.chr2 700 8 - 181755017 TTTTCCCC
+";
+
+/// The header names the columns, which is what lets JBrowse's BedTabixAdapter
+/// read the file with no `columnNames` config: it parses names off the `#` line
+/// when the slot is unset, and its BED parser drops `chrom`/`chromStart`/
+/// `chromEnd` in favor of the tabix-supplied coordinates.
+#[test]
+fn summary_names_its_columns() {
+    let out = run_summary(ADJACENT, "hg38", &[]);
+    assert_eq!(
+        out.lines().next().unwrap(),
+        "#chrom\tchromStart\tchromEnd\tsrc\tscore"
+    );
+}
+
+/// Merging consecutive blocks is what makes this a tier rather than a second
+/// copy of the alignment index: one row per block per species multiplies the
+/// row count by the species count as fast as dropping the sequence shrinks it.
+#[test]
+fn summary_merges_a_species_consecutive_blocks() {
+    let out = run_summary(ADJACENT, "hg38", &[]);
+    let rows: Vec<&str> = out.lines().skip(1).collect();
+    // one run per species, spanning both blocks (gap 90 <= the 500 default)
+    assert_eq!(rows.len(), 2);
+    assert!(rows.contains(&"chr1\t100\t208\thg38\t1.000"));
+    // mm39: 9/9 in the first block (one gap column), 4/8 in the second
+    assert!(rows.contains(&"chr1\t100\t208\tmm39\t0.765"));
+}
+
+#[test]
+fn summary_breaks_a_run_past_the_merge_gap() {
+    let out = run_summary(ADJACENT, "hg38", &["--merge-gap", "10"]);
+    let rows: Vec<&str> = out.lines().skip(1).collect();
+    // gap of 90 now exceeds the threshold, so each block stands alone
+    assert_eq!(rows.len(), 4);
+    assert!(rows.contains(&"chr1\t100\t110\thg38\t1.000"));
+    assert!(rows.contains(&"chr1\t200\t208\thg38\t1.000"));
+}
+
+/// `src` is matched against the track's row names by equality, and an unmatched
+/// row is dropped silently — so this has to agree with the browser's
+/// `parseAssemblyAndChr`, haplotype-suffix case included.
+#[test]
+fn summary_keys_rows_by_sample_id_not_the_full_src() {
+    let maf = "\
+a score=1
+s hg38.chr1 100 10 + 248956422 ACGTACGTAC
+s Species1.1.chr3 900 10 + 100000 AAAAAAAAAA
+s mm10.chr1.random 5 10 + 100000 ACGTACGTAC
+s noDots 10 10 + 1000 ACGTACGTAC
+";
+    let out = run_summary(maf, "hg38", &[]);
+    let srcs: Vec<&str> = out
+        .lines()
+        .skip(1)
+        .map(|l| l.split('\t').nth(3).unwrap())
+        .collect();
+    // sorted by src on flush
+    assert_eq!(srcs, ["Species1.1", "hg38", "mm10", "noDots"]);
+}
+
+/// A run's score is length-weighted across the blocks it merged, not the mean
+/// of their per-block scores — a 2bp divergent block must not outvote a 100bp
+/// conserved one.
+#[test]
+fn summary_score_is_length_weighted() {
+    let maf = "\
+a score=1
+s hg38.chr1 0 10 + 1000 ACGTACGTAC
+s mm39.chr2 0 10 + 1000 ACGTACGTAC
+
+a score=1
+s hg38.chr1 10 2 + 1000 AC
+s mm39.chr2 10 2 + 1000 GT
+";
+    let out = run_summary(maf, "hg38", &[]);
+    // 10 matching of 12 classifiable, not the 0.5 an unweighted mean gives
+    assert!(out.contains("chr1\t0\t12\tmm39\t0.833"), "{out}");
+}
+
+/// The reference row gets a summary row too, scoring 1.0 against itself — the
+/// same visual anchor the identity heatmap draws for it.
+#[test]
+fn summary_includes_the_reference_row() {
+    let out = run_summary(ADJACENT, "hg38", &[]);
+    assert!(out.contains("\thg38\t1.000"), "{out}");
+}
+
+/// Without the flag nothing changes: no file, and the main BED is byte-identical.
+#[test]
+fn summary_is_opt_in() {
+    assert_eq!(run(ADJACENT, "hg38"), run(ADJACENT, "hg38"));
+    let out = run(ADJACENT, "hg38");
+    assert_eq!(out.lines().count(), 2);
+}

@@ -69,6 +69,80 @@ reverse complement of the source. Columns 2 and 3 are the exception: a
 reverse-strand reference row is flipped to forward coordinates there, because a
 BED interval has to be a forward interval.
 
+## The summary tier (`--summary`)
+
+A tabix MAF carries every species' bases on a single BED line, so a zoomed-out
+query downloads the whole alignment — JBrowse blocks it with a "too much data"
+prompt, and the track has no zoom-out view at all. `--summary` writes a second,
+tiny file that gives it one: per-species presence bars shaded by identity, with
+no sequence in it.
+
+It costs nothing extra to produce — it comes out of the same streaming pass:
+
+```bash
+export LC_ALL=C
+
+maf2bed hg38 --summary summary.bed < file.maf \
+  | sort -k1,1 -k2,2n | bgzip > file.bed.gz
+tabix -p bed file.bed.gz
+
+sort -k1,1 -k2,2n summary.bed | bgzip > summary.bed.gz
+tabix -p bed summary.bed.gz
+```
+
+Keep the `#` header line where it is — `sort` leaves it first because `#` sorts
+below the contig names, `tabix -p bed` skips it, and JBrowse reads the column
+names off it so the track needs no extra configuration. Then point the adapter's
+`summaryAdapter` slot at it:
+
+```json
+{
+  "type": "MafTabixAdapter",
+  "bedGzLocation": { "uri": "file.bed.gz" },
+  "index": { "location": { "uri": "file.bed.gz.tbi" } },
+  "summaryAdapter": {
+    "type": "BedTabixAdapter",
+    "bedGzLocation": { "uri": "summary.bed.gz" },
+    "index": { "location": { "uri": "summary.bed.gz.tbi" } }
+  }
+}
+```
+
+This is the same slot UCSC's `bigMafSummary.bb` goes in, so a track that already
+has one does not need this.
+
+### What is in it
+
+| col | contents                                                       |
+| --- | -------------------------------------------------------------- |
+| 1   | reference contig                                               |
+| 2   | run start, 0-based                                             |
+| 3   | run end, exclusive                                             |
+| 4   | `src`, the **species id** — the row name JBrowse matches on     |
+| 5   | `score`, percent identity to the reference over the run, 0..1   |
+
+**Consecutive blocks are merged into runs** (`--merge-gap`, default 500
+reference bases, matching UCSC `hgLoadMafSummary -mergeGap`). That merge is what
+makes this a tier rather than a second copy of the alignment index: one row per
+block per species would multiply the row count by the species count as fast as
+dropping the sequence shrinks it, leaving a file only a few times smaller.
+Merged runs make it orders smaller, which is what lets a whole chromosome
+resolve.
+
+Two details worth knowing:
+
+- **Column 4 is the species id, not the full `src` token** — `hg38`, not
+  `hg38.chr1`. JBrowse matches it against the track's row names by equality and
+  drops what it cannot find *silently*, so this has to agree with the browser's
+  own rule, haplotype suffixes (`Species1.1.chr3` → `Species1.1`) included. It
+  is also what UCSC's `bigMafSummary` carries.
+- **Column 5 is percent identity**, length-weighted across the merged blocks. A
+  UCSC `bigMafSummary` puts a normalized alignment score here instead. Both are
+  0..1 and both shade the bar the same way; neither is displayed as a number.
+
+The reference row gets its own runs, scoring 1.0 against itself — the same
+visual anchor the browser's identity heatmap draws for it.
+
 ## What it expects of the input
 
 - **Every block must be rooted on the assembly you name.** Blocks with no row of

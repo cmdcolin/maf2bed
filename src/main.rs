@@ -1,5 +1,7 @@
 use std::{
+    collections::HashMap,
     env,
+    fs::File,
     io::{self, BufRead, BufReader, BufWriter, ErrorKind, Write},
     process::exit,
     str,
@@ -13,13 +15,200 @@ const READ_BUF: usize = 1 << 18;
 /// in a `BufWriter` batches whole blocks into one `write`.
 const WRITE_BUF: usize = 1 << 18;
 
-fn print_usage() {
+fn print_usage() -> ! {
     println!("maf2bed v{}", env!("CARGO_PKG_VERSION"));
     println!("Usage: zcat file.maf.gz | maf2bed hg38 | sort -k1,1 -k2,2n | bgzip > out.bed.gz");
     println!(
         "where e.g. hg38 is the name of which ever genome that you want to use as the reference for the BED file (all data lines with hg38.chr1 will turn into a chr1 line in the BED file)"
     );
+    println!();
+    println!("Options:");
+    println!(
+        "  --summary <file>     also write a per-species summary BED, for the MafTabixAdapter"
+    );
+    println!("                       `summaryAdapter` slot (the track's zoom-out tier). Sort,");
+    println!("                       bgzip and tabix it the same way as the main output.");
+    println!(
+        "  --merge-gap <n>      join a species' consecutive blocks into one summary run across"
+    );
+    println!("                       gaps up to n reference bases (default {DEFAULT_MERGE_GAP})");
     exit(0)
+}
+
+fn usage_error(msg: &str) -> ! {
+    eprintln!("maf2bed: {msg}");
+    exit(1)
+}
+
+/// Default `--merge-gap`. A species' consecutive alignment blocks are joined
+/// into one summary run across gaps up to this many reference bases, matching
+/// UCSC `hgLoadMafSummary -mergeGap=500`.
+///
+/// Merging is what makes the summary a *tier* rather than a second copy of the
+/// index. One row per block per species is only ~5x smaller than the alignment
+/// (the row count multiplies by the species count as fast as dropping the
+/// sequence shrinks it); merged runs are three orders smaller, which is what
+/// lets a whole-chromosome view resolve without downloading every base.
+const DEFAULT_MERGE_GAP: u64 = 500;
+
+/// One species' open summary run, extended block by block until a gap, a
+/// backwards jump or a new contig closes it.
+struct Run {
+    chr: Vec<u8>,
+    start: u64,
+    end: u64,
+    /// Reference bases where both this species and the reference have a real
+    /// base, and the count of those that match — a length-weighted percent
+    /// identity once the run closes.
+    classifiable: u64,
+    matching: u64,
+}
+
+/// Accumulates per-species runs across blocks and writes them out as they
+/// close. One entry per species, so memory is bounded by the alignment's depth
+/// rather than its length.
+struct Summary {
+    out: BufWriter<File>,
+    runs: HashMap<Vec<u8>, Run>,
+    merge_gap: u64,
+}
+
+impl Summary {
+    fn create(path: &str, merge_gap: u64) -> io::Result<Self> {
+        let mut out = BufWriter::with_capacity(WRITE_BUF, File::create(path)?);
+        // Named columns, so `BedTabixAdapter` picks them up with no
+        // `columnNames` config: it parses names off the `#` header when the
+        // slot is unset, and tabix's bed preset skips `#` lines. `chrom` /
+        // `chromStart` / `chromEnd` are the names its BED parser strips in
+        // favor of the tabix-supplied coordinates.
+        writeln!(out, "#chrom\tchromStart\tchromEnd\tsrc\tscore")?;
+        Ok(Summary {
+            out,
+            runs: HashMap::new(),
+            merge_gap,
+        })
+    }
+
+    fn flush_run(out: &mut BufWriter<File>, src: &[u8], run: &Run) -> io::Result<()> {
+        out.write_all(&run.chr)?;
+        out.write_all(b"\t")?;
+        write!(out, "{}\t{}\t", run.start, run.end)?;
+        out.write_all(src)?;
+        // 0..1, which is the range the display's `summaryBarAlpha` shades over.
+        // A run with nothing classifiable (all gap against the reference) still
+        // means "present", so it scores 0 rather than being dropped.
+        let score = if run.classifiable == 0 {
+            0.0
+        } else {
+            run.matching as f64 / run.classifiable as f64
+        };
+        writeln!(out, "\t{score:.3}")
+    }
+
+    /// Extend this species' run with one block, or close the old one and start
+    /// a new one where they cannot be joined.
+    fn add(
+        &mut self,
+        src: &[u8],
+        chr: &[u8],
+        start: u64,
+        end: u64,
+        classifiable: u64,
+        matching: u64,
+    ) -> io::Result<()> {
+        if let Some(run) = self.runs.get_mut(src) {
+            // A backwards jump means the input was not reference-sorted, which
+            // maf2bed does not require; closing the run rather than widening it
+            // keeps every emitted interval one the alignment actually covers.
+            let joinable = run.chr == chr && start >= run.end && start - run.end <= self.merge_gap;
+            if joinable {
+                run.end = end;
+                run.classifiable += classifiable;
+                run.matching += matching;
+                return Ok(());
+            }
+            Self::flush_run(&mut self.out, src, run)?;
+            run.chr.clear();
+            run.chr.extend_from_slice(chr);
+            run.start = start;
+            run.end = end;
+            run.classifiable = classifiable;
+            run.matching = matching;
+            return Ok(());
+        }
+        self.runs.insert(
+            src.to_vec(),
+            Run {
+                chr: chr.to_vec(),
+                start,
+                end,
+                classifiable,
+                matching,
+            },
+        );
+        Ok(())
+    }
+
+    fn finish(mut self) -> io::Result<()> {
+        // Sorted by species so the tail is deterministic; the file still needs
+        // the same coordinate `sort` the main BED does.
+        let mut srcs: Vec<&Vec<u8>> = self.runs.keys().collect();
+        srcs.sort_unstable();
+        for src in srcs {
+            Self::flush_run(&mut self.out, src, &self.runs[src])?;
+        }
+        self.out.flush()
+    }
+}
+
+/// The sample id inside a MAF `genome.sequence` source token.
+///
+/// This has to agree exactly with the browser's `parseAssemblyAndChr`, because
+/// the summary's `src` column is matched against the track's row names by
+/// equality and a row that doesn't match is dropped **silently** — a summary
+/// keyed on `hg38.chr1` where the rows are named `hg38` renders as no bars at
+/// all rather than as an error. It is also the contract UCSC's `bigMafSummary`
+/// already follows, whose src is the bare db name.
+///
+///   - no dot: the whole token
+///   - one dot: everything before it
+///   - two or more dots with an all-digit middle segment: through the second
+///     dot, so the haplotype-suffixed `Species1.1.chr3` keeps its `Species1.1`
+///     rather than discovering as `Species1`
+///   - otherwise: everything before the first dot
+fn sample_id(src: &[u8]) -> &[u8] {
+    let Some(first) = src.iter().position(|&b| b == b'.') else {
+        return src;
+    };
+    let Some(second) = src[first + 1..].iter().position(|&b| b == b'.') else {
+        return &src[..first];
+    };
+    let second = first + 1 + second;
+    let middle = &src[first + 1..second];
+    if !middle.is_empty() && middle.iter().all(|b| b.is_ascii_digit()) {
+        &src[..second]
+    } else {
+        &src[..first]
+    }
+}
+
+/// Reference bases this row shares with the reference row, and how many of them
+/// match. Mirrors the browser's own rule (`IdentityColumns.accumulate`): a
+/// column counts when the reference has a real, non-`N` base and this row has a
+/// real base, and it matches case-insensitively.
+fn identity_counts(ref_text: &[u8], row_text: &[u8]) -> (u64, u64) {
+    let mut classifiable = 0;
+    let mut matching = 0;
+    for (r, s) in ref_text.iter().zip(row_text.iter()) {
+        let ru = r & !0x20;
+        if *r != b'-' && ru != b'N' && *s != b'-' && *s != b' ' {
+            classifiable += 1;
+            if s & !0x20 == ru {
+                matching += 1;
+            }
+        }
+    }
+    (classifiable, matching)
 }
 
 /// One alignment block, accumulated until the next `a` line (or EOF) closes it.
@@ -37,10 +226,19 @@ struct Block {
     score: f64,
     /// Every row as `src:start:size:strand:srcSize:text`, comma separated.
     rows: Vec<u8>,
+    /// `(src_start, src_end, text_start)` into `rows`, one per pushed row.
+    /// Recorded only when a summary is being written, so the default path pays
+    /// nothing. A row's text ends where the next row's src begins (minus the
+    /// `,`), or at the end of `rows` for the last one.
+    row_spans: Vec<(usize, usize, usize)>,
+    /// Index into `row_spans` of the row that supplied the reference interval —
+    /// the one every other row's identity is measured against.
+    ref_row: Option<usize>,
+    track_spans: bool,
 }
 
 impl Block {
-    fn new() -> Self {
+    fn new(track_spans: bool) -> Self {
         Block {
             has_reference: false,
             chr: Vec::new(),
@@ -48,6 +246,9 @@ impl Block {
             end: 0,
             score: 0.0,
             rows: Vec::new(),
+            row_spans: Vec::new(),
+            ref_row: None,
+            track_spans,
         }
     }
 
@@ -55,7 +256,44 @@ impl Block {
         self.has_reference = false;
         self.chr.clear();
         self.rows.clear();
+        self.row_spans.clear();
+        self.ref_row = None;
         self.score = score;
+    }
+
+    /// The alignment text of row `i`, which runs to the `,` before the next
+    /// row's src.
+    fn row_text(&self, i: usize) -> &[u8] {
+        let text_start = self.row_spans[i].2;
+        let text_end = match self.row_spans.get(i + 1) {
+            Some(&(next_src_start, _, _)) => next_src_start - 1,
+            None => self.rows.len(),
+        };
+        &self.rows[text_start..text_end]
+    }
+
+    /// Feed every row of this block into the open summary runs. Each row's
+    /// interval is the *reference* interval — the summary is indexed on the
+    /// reference, like the alignment itself — and its score is its identity to
+    /// the reference row across this block.
+    fn push_summary(&self, summary: &mut Summary) -> io::Result<()> {
+        let (true, Some(ref_row)) = (self.has_reference, self.ref_row) else {
+            return Ok(());
+        };
+        let ref_text = self.row_text(ref_row);
+        for i in 0..self.row_spans.len() {
+            let (src_start, src_end, _) = self.row_spans[i];
+            let (classifiable, matching) = identity_counts(ref_text, self.row_text(i));
+            summary.add(
+                sample_id(&self.rows[src_start..src_end]),
+                &self.chr,
+                self.start,
+                self.end,
+                classifiable,
+                matching,
+            )?;
+        }
+        Ok(())
     }
 
     /// Pack one `s src start size strand srcSize text` row onto the end of
@@ -96,6 +334,7 @@ impl Block {
         if !self.rows.is_empty() {
             self.rows.push(b',');
         }
+        let row_start = self.rows.len();
         let widths: usize = fields.iter().map(|f| f.len()).sum();
         if header.len() == widths + 4 {
             // The usual case: the five header fields are separated by exactly
@@ -120,6 +359,14 @@ impl Block {
         }
         self.rows.push(b':');
         self.rows.extend_from_slice(text);
+
+        if self.track_spans {
+            self.row_spans.push((
+                row_start,
+                row_start + fields[0].len(),
+                self.rows.len() - text.len(),
+            ));
+        }
 
         if self.has_reference {
             return;
@@ -150,6 +397,7 @@ impl Block {
         };
 
         self.has_reference = true;
+        self.ref_row = self.row_spans.len().checked_sub(1);
         self.chr.extend_from_slice(chr);
         self.start = start;
         self.end = end;
@@ -195,14 +443,18 @@ fn parse_score(line: &[u8]) -> f64 {
         .unwrap_or(0.0)
 }
 
-fn run(asm: &str) -> io::Result<()> {
+fn run(asm: &str, summary_path: Option<&str>, merge_gap: u64) -> io::Result<()> {
     let mut asm_prefix = asm.as_bytes().to_vec();
     asm_prefix.push(b'.');
 
     let mut reader = BufReader::with_capacity(READ_BUF, io::stdin().lock());
     let mut out = BufWriter::with_capacity(WRITE_BUF, io::stdout().lock());
 
-    let mut block = Block::new();
+    let mut summary = summary_path
+        .map(|p| Summary::create(p, merge_gap))
+        .transpose()?;
+
+    let mut block = Block::new(summary.is_some());
     let mut open = false;
     let mut id: u64 = 0;
     let mut buf: Vec<u8> = Vec::with_capacity(4096);
@@ -232,6 +484,9 @@ fn run(asm: &str) -> io::Result<()> {
                 if open {
                     id += 1;
                     block.emit(&mut out, asm, id)?;
+                    if let Some(s) = summary.as_mut() {
+                        block.push_summary(s)?;
+                    }
                 }
                 block.reset(parse_score(line));
                 open = true;
@@ -243,22 +498,61 @@ fn run(asm: &str) -> io::Result<()> {
     if open {
         id += 1;
         block.emit(&mut out, asm, id)?;
+        if let Some(s) = summary.as_mut() {
+            block.push_summary(s)?;
+        }
     }
-    out.flush()
+    out.flush()?;
+    if let Some(s) = summary {
+        s.finish()?;
+    }
+    Ok(())
 }
 
 fn main() {
-    let args: Vec<String> = env::args().collect();
-    if args.len() == 1 {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.is_empty() || args.iter().any(|a| a == "--help" || a == "-h") {
         print_usage()
     }
 
-    let asm = &args[1];
-    if asm == "--help" || asm == "-h" {
-        print_usage()
+    // Hand-rolled rather than a clap dependency: the whole CLI is one
+    // positional and two options, and the crate's install story is `cargo
+    // install maf2bed` on whatever toolchain the user has.
+    let mut asm: Option<&str> = None;
+    let mut summary: Option<&str> = None;
+    let mut merge_gap = DEFAULT_MERGE_GAP;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--summary" => {
+                let Some(v) = args.get(i + 1) else {
+                    usage_error("--summary needs a file path")
+                };
+                summary = Some(v);
+                i += 2;
+            }
+            "--merge-gap" => {
+                let Some(v) = args.get(i + 1).and_then(|v| v.parse().ok()) else {
+                    usage_error("--merge-gap needs a non-negative integer")
+                };
+                merge_gap = v;
+                i += 2;
+            }
+            other if other.starts_with("--") => usage_error(&format!("unknown option {other}")),
+            other => {
+                if asm.is_some() {
+                    usage_error("expected one reference assembly name")
+                }
+                asm = Some(other);
+                i += 1;
+            }
+        }
     }
+    let Some(asm) = asm else {
+        usage_error("expected a reference assembly name")
+    };
 
-    if let Err(e) = run(asm) {
+    if let Err(e) = run(asm, summary, merge_gap) {
         // `... | maf2bed hg38 | head` closes the pipe on us; that is the user
         // getting what they asked for, not a crash to panic over.
         if e.kind() == ErrorKind::BrokenPipe {
