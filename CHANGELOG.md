@@ -1,3 +1,27 @@
+# v0.6.0
+
+The default BED output is byte-identical to v0.5.1. Everything below is either
+opt-in or an argument-handling change.
+
+- Add `--summary <file>`, which writes a per-species summary BED in the same
+  streaming pass, for JBrowse's `summaryAdapter` slot. One row per species per
+  aligned run, carrying percent identity and no sequence, so a deep alignment
+  gets a zoom-out tier instead of a "too much data" prompt. Sort, bgzip and
+  tabix it the way the main output already is, and point a `BedTabixAdapter` at
+  it
+- Add `--merge-gap <n>` (default 500, matching UCSC
+  `hgLoadMafSummary -mergeGap`), the reference gap across which a species'
+  consecutive blocks join into one summary run. Merging is what makes the
+  output a tier: one row per block per species is only ~5x smaller than the
+  alignment, merged runs are three orders smaller
+- Column 4 of the summary is the species id (`hg38`), not the full `src` token
+  (`hg38.chr1`). JBrowse matches it against the track's row names by equality
+  and drops what it cannot find silently, so the other keying renders as an
+  empty track rather than an error
+- Unknown options now exit 1 with a message. Every version through v0.5.1 read
+  only the first argument and ignored the rest, so a mistyped or unsupported
+  flag ran to completion and produced nothing it was asked for
+
 # v0.5.1
 
 No change to how MAF is converted; `maf2bed` behaves exactly as in v0.5.0.

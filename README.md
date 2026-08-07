@@ -109,7 +109,9 @@ names off it so the track needs no extra configuration. Then point the adapter's
 ```
 
 This is the same slot UCSC's `bigMafSummary.bb` goes in, so a track that already
-has one does not need this.
+has one does not need this. All four of JBrowse's MAF adapters take the slot and
+read the same file, so the summary you write here also serves a `BigMafAdapter`,
+`BgzipMafAdapter` or `BgzipTaffyAdapter` track over the same alignment.
 
 ### What is in it
 
@@ -222,6 +224,14 @@ JBrowse also reads bgzipped **TAF** directly (`BgzipTaffyAdapter`), and
 smaller than MAF and needs no conversion step, so if you are producing the
 alignment yourself and only want it in JBrowse, that route skips `maf2bed`
 entirely. `maf2bed` is for the case where a MAF is what you have.
+
+A deep TAF still wants a summary, though. A `.tai` index bounds a read to the
+span on screen rather than to the blocks that span lands in, which is the read
+cost TAF fixes — but a read costs span times depth, and nothing bounds the
+depth. On HPRC's 464-haplotype release-2 alignment a span-bounded TAF read
+settles at about 2 compressed bytes per reference base, so a whole chromosome is
+still hundreds of megabytes. `taffy view` back to MAF and pipe it through
+`--summary` to get the tier; the alignment itself stays TAF.
 
 ## Motivation
 
