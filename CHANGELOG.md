@@ -1,3 +1,11 @@
+# Unreleased
+
+- Add `--summary-only`, which writes the `--summary` file and suppresses the
+  alignment BED on stdout, for a run that wants the zoom-out tier alone. It
+  needs `--summary`, and exits 1 without it. Not a speed flag: measured over a
+  200 MB slice of HPRC v2.1 it runs in the same time as redirecting stdout to
+  `/dev/null`, since the cost is parsing rows and counting identity
+
 # v0.6.0
 
 The default BED output is byte-identical to v0.5.1. Everything below is either

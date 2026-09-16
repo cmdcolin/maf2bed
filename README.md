@@ -90,6 +90,11 @@ sort -k1,1 -k2,2n summary.bed | bgzip > summary.bed.gz
 tabix -p bed summary.bed.gz
 ```
 
+`--summary-only` writes that file and nothing else, for rebuilding a tier
+against an alignment whose BED you already have. It is an output choice rather
+than a speed one: the run costs the same as sending the BED to `/dev/null`,
+because the work is parsing rows and counting identity rather than writing.
+
 Keep the `#` header line where it is — `sort` leaves it first because `#` sorts
 below the contig names, `tabix -p bed` skips it, and JBrowse reads the column
 names off it so the track needs no extra configuration. Then point the adapter's

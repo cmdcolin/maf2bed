@@ -28,6 +28,9 @@ fn print_usage() -> ! {
     );
     println!("                       `summaryAdapter` slot (the track's zoom-out tier). Sort,");
     println!("                       bgzip and tabix it the same way as the main output.");
+    println!("  --summary-only       write only that file, not the alignment BED on stdout.");
+    println!("                       Needs --summary. Saves producing output you are about to");
+    println!("                       discard; it is not faster than redirecting stdout.");
     println!(
         "  --merge-gap <n>      join a species' consecutive blocks into one summary run across"
     );
@@ -443,12 +446,18 @@ fn parse_score(line: &[u8]) -> f64 {
         .unwrap_or(0.0)
 }
 
-fn run(asm: &str, summary_path: Option<&str>, merge_gap: u64) -> io::Result<()> {
+fn run(asm: &str, summary_path: Option<&str>, merge_gap: u64, write_bed: bool) -> io::Result<()> {
     let mut asm_prefix = asm.as_bytes().to_vec();
     asm_prefix.push(b'.');
 
     let mut reader = BufReader::with_capacity(READ_BUF, io::stdin().lock());
-    let mut out = BufWriter::with_capacity(WRITE_BUF, io::stdout().lock());
+    // None under --summary-only. Not a speed lever, and measured rather than
+    // assumed: over a 200 MB slice of HPRC v2.1 (5.1 GB of MAF), suppressing
+    // the BED runs in the same time as `> /dev/null`, because the cost is
+    // parsing rows and counting identity, not writing the output. A block's
+    // rows are packed either way — the summary measures identity off that same
+    // text.
+    let mut out = write_bed.then(|| BufWriter::with_capacity(WRITE_BUF, io::stdout().lock()));
 
     let mut summary = summary_path
         .map(|p| Summary::create(p, merge_gap))
@@ -483,7 +492,9 @@ fn run(asm: &str, summary_path: Option<&str>, merge_gap: u64) -> io::Result<()> 
                 // successor's.
                 if open {
                     id += 1;
-                    block.emit(&mut out, asm, id)?;
+                    if let Some(out) = out.as_mut() {
+                        block.emit(out, asm, id)?;
+                    }
                     if let Some(s) = summary.as_mut() {
                         block.push_summary(s)?;
                     }
@@ -497,12 +508,16 @@ fn run(asm: &str, summary_path: Option<&str>, merge_gap: u64) -> io::Result<()> 
 
     if open {
         id += 1;
-        block.emit(&mut out, asm, id)?;
+        if let Some(out) = out.as_mut() {
+            block.emit(out, asm, id)?;
+        }
         if let Some(s) = summary.as_mut() {
             block.push_summary(s)?;
         }
     }
-    out.flush()?;
+    if let Some(out) = out.as_mut() {
+        out.flush()?;
+    }
     if let Some(s) = summary {
         s.finish()?;
     }
@@ -520,6 +535,7 @@ fn main() {
     // install maf2bed` on whatever toolchain the user has.
     let mut asm: Option<&str> = None;
     let mut summary: Option<&str> = None;
+    let mut summary_only = false;
     let mut merge_gap = DEFAULT_MERGE_GAP;
     let mut i = 0;
     while i < args.len() {
@@ -530,6 +546,10 @@ fn main() {
                 };
                 summary = Some(v);
                 i += 2;
+            }
+            "--summary-only" => {
+                summary_only = true;
+                i += 1;
             }
             "--merge-gap" => {
                 let Some(v) = args.get(i + 1).and_then(|v| v.parse().ok()) else {
@@ -551,8 +571,11 @@ fn main() {
     let Some(asm) = asm else {
         usage_error("expected a reference assembly name")
     };
+    if summary_only && summary.is_none() {
+        usage_error("--summary-only needs --summary <file>")
+    }
 
-    if let Err(e) = run(asm, summary, merge_gap) {
+    if let Err(e) = run(asm, summary, merge_gap, !summary_only) {
         // `... | maf2bed hg38 | head` closes the pipe on us; that is the user
         // getting what they asked for, not a crash to panic over.
         if e.kind() == ErrorKind::BrokenPipe {

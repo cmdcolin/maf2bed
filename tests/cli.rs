@@ -210,6 +210,11 @@ s mm39.chr2 500 10 - 181755017 ACGT-CGTAC
 /// Run with `--summary`, returning the summary file's contents. The main BED
 /// still goes to stdout and is discarded here.
 fn run_summary(maf: &str, asm: &str, extra: &[&str]) -> String {
+    run_summary_capturing(maf, asm, extra).1
+}
+
+/// As `run_summary`, but keeping stdout too — what `--summary-only` is about.
+fn run_summary_capturing(maf: &str, asm: &str, extra: &[&str]) -> (String, String) {
     // A counter, not a hash of the inputs: two tests legitimately run the same
     // MAF with the same flags, and sharing a path let one delete the directory
     // the other was still reading.
@@ -238,7 +243,7 @@ fn run_summary(maf: &str, asm: &str, extra: &[&str]) -> String {
     assert!(out.status.success());
     let summary = std::fs::read_to_string(&path).expect("read summary");
     std::fs::remove_dir_all(&dir).ok();
-    summary
+    (String::from_utf8(out.stdout).expect("utf8"), summary)
 }
 
 const ADJACENT: &str = "\
@@ -343,4 +348,29 @@ fn summary_is_opt_in() {
     assert_eq!(run(ADJACENT, "hg38"), run(ADJACENT, "hg38"));
     let out = run(ADJACENT, "hg38");
     assert_eq!(out.lines().count(), 2);
+}
+
+/// The alignment BED is the bulk of the output — every species' bases, on one
+/// line per block — so a run that only wants the tier should not pay to copy
+/// it. The tier itself has to come out unchanged, since it is measured off the
+/// same rows either way.
+#[test]
+fn summary_only_writes_no_alignment_bed() {
+    let (stdout, summary) = run_summary_capturing(ADJACENT, "hg38", &["--summary-only"]);
+    assert_eq!(stdout, "");
+    assert_eq!(summary, run_summary(ADJACENT, "hg38", &[]));
+}
+
+/// On its own it would silently produce nothing at all, which is the shape of
+/// the argument bug v0.6.0 started exiting 1 over.
+#[test]
+fn summary_only_without_summary_is_an_error() {
+    let out = Command::new(env!("CARGO_BIN_EXE_maf2bed"))
+        .arg("hg38")
+        .arg("--summary-only")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run maf2bed");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--summary-only needs --summary"));
 }
