@@ -184,6 +184,8 @@ impl Summary {
 /// all rather than as an error. It is also the contract UCSC's `bigMafSummary`
 /// already follows, whose src is the bare db name.
 ///
+///   - PanSN `sample#haplotype#contig`: `sample#haplotype` (`sample#contig`:
+///     `sample`), dots or not
 ///   - no dot: the whole token
 ///   - one dot: everything before it
 ///   - two or more dots with an all-digit middle segment: through the second
@@ -191,6 +193,10 @@ impl Summary {
 ///     rather than discovering as `Species1`
 ///   - otherwise: everything before the first dot
 fn sample_id(src: &[u8]) -> &[u8] {
+    let mut hashes = src.iter().enumerate().filter(|(_, &b)| b == b'#');
+    if let Some((first, _)) = hashes.next() {
+        return &src[..hashes.next().map_or(first, |(second, _)| second)];
+    }
     let Some(first) = src.iter().position(|&b| b == b'.') else {
         return src;
     };

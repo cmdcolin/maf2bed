@@ -315,6 +315,20 @@ s noDots 10 10 + 1000 ACGTACGTAC
     assert_eq!(srcs, ["Species1.1", "hg38", "mm10", "noDots"]);
 }
 
+/// PanSN's row is `sample#haplotype`, whatever dots the contig has.
+#[test]
+fn summary_keys_pansn_rows_by_sample_and_haplotype() {
+    let maf = "\
+a score=1
+s hg38.chr1 100 10 + 248956422 ACGTACGTAC
+s HG002#1#JAHKSE010000001.1 5 10 + 100000 ACGTACGTAC
+s K12#chr 5 10 + 100000 ACGTACGTAC
+";
+    let out = run_summary(maf, "hg38", &[]);
+    let srcs: Vec<&str> = out.lines().skip(1).map(|l| field(l, 3)).collect();
+    assert_eq!(srcs, ["HG002#1", "K12", "hg38"]);
+}
+
 /// A duplicated segment gives a species several rows in a block. The first is
 /// the one the browser draws on the species' row, and counting the others
 /// closed its run at every such block, leaving overlapping rows.
