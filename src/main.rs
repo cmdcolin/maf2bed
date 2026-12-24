@@ -65,6 +65,8 @@ struct Run {
     /// identity once the run closes.
     classifiable: u64,
     matching: u64,
+    /// The last block counted into this run.
+    block: u64,
 }
 
 /// Accumulates per-species runs across blocks and writes them out as they
@@ -74,6 +76,8 @@ struct Summary {
     out: BufWriter<File>,
     runs: HashMap<Vec<u8>, Run>,
     merge_gap: u64,
+    /// Blocks pushed so far, the current one included.
+    blocks: u64,
 }
 
 impl Summary {
@@ -89,6 +93,7 @@ impl Summary {
             out,
             runs: HashMap::new(),
             merge_gap,
+            blocks: 0,
         })
     }
 
@@ -109,7 +114,8 @@ impl Summary {
     }
 
     /// Extend this species' run with one block, or close the old one and start
-    /// a new one where they cannot be joined.
+    /// a new one where they cannot be joined. A block counts once per species:
+    /// its later copies of a duplicated segment are ignored.
     fn add(
         &mut self,
         src: &[u8],
@@ -120,6 +126,10 @@ impl Summary {
         matching: u64,
     ) -> io::Result<()> {
         if let Some(run) = self.runs.get_mut(src) {
+            if run.block == self.blocks {
+                return Ok(());
+            }
+            run.block = self.blocks;
             // A backwards jump means the input was not reference-sorted, which
             // maf2bed does not require; closing the run rather than widening it
             // keeps every emitted interval one the alignment actually covers.
@@ -147,6 +157,7 @@ impl Summary {
                 end,
                 classifiable,
                 matching,
+                block: self.blocks,
             },
         );
         Ok(())
@@ -284,6 +295,7 @@ impl Block {
             return Ok(());
         };
         let ref_text = self.row_text(ref_row);
+        summary.blocks += 1;
         for i in 0..self.row_spans.len() {
             let (src_start, src_end, _) = self.row_spans[i];
             let (classifiable, matching) = identity_counts(ref_text, self.row_text(i));

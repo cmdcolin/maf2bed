@@ -315,6 +315,30 @@ s noDots 10 10 + 1000 ACGTACGTAC
     assert_eq!(srcs, ["Species1.1", "hg38", "mm10", "noDots"]);
 }
 
+/// A duplicated segment gives a species several rows in a block. The first is
+/// the one the browser draws on the species' row, and counting the others
+/// closed its run at every such block, leaving overlapping rows.
+#[test]
+fn summary_counts_a_species_once_per_block() {
+    let maf = "\
+a score=1
+s hg38.chr1 100 4 + 1000 ACGT
+s mm39.chr2 0 4 + 1000 ACGT
+s mm39.chr7 50 4 + 1000 TTTT
+
+a score=1
+s hg38.chr1 104 4 + 1000 ACGT
+s mm39.chr2 4 4 + 1000 ACGT
+s mm39.chr7 54 4 + 1000 TTTT
+";
+    let out = run_summary(maf, "hg38", &[]);
+    let rows: Vec<&str> = out.lines().skip(1).collect();
+    assert_eq!(
+        rows,
+        ["chr1\t100\t108\thg38\t1.000", "chr1\t100\t108\tmm39\t1.000"]
+    );
+}
+
 /// A run's score is length-weighted across the blocks it merged, not the mean
 /// of their per-block scores — a 2bp divergent block must not outvote a 100bp
 /// conserved one.

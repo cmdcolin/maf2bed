@@ -190,9 +190,9 @@ visual anchor the browser's identity heatmap draws for it.
 
 `samples` lists the species in track order; an `nhLocation` Newick tree can be
 given instead, which both supplies the species and orders the rows as a
-dendrogram. The adapter keys rows by the species part of `src`, so **at most one
-row per species per block is displayed** — where a block holds two copies of a
-species, the last one wins.
+dendrogram. The adapter keys rows by the species part of `src`. Where a block
+holds several copies of a species, JBrowse draws the first on the species' row,
+which is the one `--summary` counts.
 
 ## Getting a MAF in the first place
 
