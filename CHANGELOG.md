@@ -5,6 +5,15 @@
   needs `--summary`, and exits 1 without it. Not a speed flag: measured over a
   200 MB slice of HPRC v2.1 it runs in the same time as redirecting stdout to
   `/dev/null`, since the cost is parsing rows and counting identity
+- `--summary` counts a species' first row in a block, the one JBrowse draws
+  under the species' name. With two rows in a block, as in `cactus
+  --outType norm`, it wrote a run per block with the later copies overlapping
+  the first. Regenerating a summary with duplicated segments is recommended: it
+  gets much smaller, and scores no longer mix the copies
+- Column 4 of the summary matches the row name JBrowse gives a PanSN `src` with
+  a dot in its contig (`HG002#1#ctg.1` is `HG002#1`, was `HG002#1#ctg`) and a
+  bare versioned accession (`NC_000002.12`, was `NC_000002`). Regenerate a
+  summary with such names if its bars are missing
 
 # v0.6.0
 

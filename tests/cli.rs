@@ -329,6 +329,34 @@ s K12#chr 5 10 + 100000 ACGTACGTAC
     assert_eq!(srcs, ["HG002#1", "K12", "hg38"]);
 }
 
+/// A bare accession's `.<digits>` is its version, not a contig. `NA12878` is a
+/// sample id, two letters and five digits, a shape no accession has.
+#[test]
+fn summary_keeps_the_version_of_a_bare_accession() {
+    let maf = "\
+a score=1
+s hg38.chr1 100 10 + 248956422 ACGTACGTAC
+s NC_000002.12 5 10 + 100000 ACGTACGTAC
+s CM000663.2 5 10 + 100000 ACGTACGTAC
+s JAHKSE010000001.1 5 10 + 100000 ACGTACGTAC
+s NA12878.2 5 10 + 100000 ACGTACGTAC
+s NC_000003.12.x 5 10 + 100000 ACGTACGTAC
+";
+    let out = run_summary(maf, "hg38", &[]);
+    let srcs: Vec<&str> = out.lines().skip(1).map(|l| field(l, 3)).collect();
+    assert_eq!(
+        srcs,
+        [
+            "CM000663.2",
+            "JAHKSE010000001.1",
+            "NA12878",
+            "NC_000002.12",
+            "NC_000003.12",
+            "hg38"
+        ]
+    );
+}
+
 /// A duplicated segment gives a species several rows in a block. The first is
 /// the one the browser draws on the species' row, and counting the others
 /// closed its run at every such block, leaving overlapping rows.

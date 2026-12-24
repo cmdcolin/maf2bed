@@ -175,6 +175,32 @@ impl Summary {
     }
 }
 
+/// a RefSeq (`NC_000001.11`) or GenBank (`CM000663.2`, `JAHKSE010000001.1`)
+/// accession with its version, in the shapes the browser's
+/// `VERSIONED_ACCESSION_REGEX` lists
+fn is_versioned_accession(src: &[u8]) -> bool {
+    let Some(dot) = src.iter().position(|&b| b == b'.') else {
+        return false;
+    };
+    let (accession, version) = (&src[..dot], &src[dot + 1..]);
+    let letters = accession
+        .iter()
+        .take_while(|b| b.is_ascii_uppercase())
+        .count();
+    let (refseq, digits) = match accession[letters..].strip_prefix(b"_") {
+        Some(digits) => (true, digits),
+        None => (false, &accession[letters..]),
+    };
+    let all_digits = |s: &[u8]| !s.is_empty() && s.iter().all(|b| b.is_ascii_digit());
+    all_digits(version)
+        && all_digits(digits)
+        && match (refseq, letters, digits.len()) {
+            (true, 2..=3, n) => n >= 4,
+            (false, 1, 5) | (false, 2, 6 | 8) | (false, 4..=6, 8..=10) => true,
+            _ => false,
+        }
+}
+
 /// The sample id inside a MAF `genome.sequence` source token.
 ///
 /// This has to agree exactly with the browser's `parseAssemblyAndChr`, because
@@ -186,6 +212,7 @@ impl Summary {
 ///
 ///   - PanSN `sample#haplotype#contig`: `sample#haplotype` (`sample#contig`:
 ///     `sample`), dots or not
+///   - a bare versioned accession, `NC_000001.11`: the whole token
 ///   - no dot: the whole token
 ///   - one dot: everything before it
 ///   - two or more dots with an all-digit middle segment: through the second
@@ -196,6 +223,9 @@ fn sample_id(src: &[u8]) -> &[u8] {
     let mut hashes = src.iter().enumerate().filter(|(_, &b)| b == b'#');
     if let Some((first, _)) = hashes.next() {
         return &src[..hashes.next().map_or(first, |(second, _)| second)];
+    }
+    if is_versioned_accession(src) {
+        return src;
     }
     let Some(first) = src.iter().position(|&b| b == b'.') else {
         return src;
