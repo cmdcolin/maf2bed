@@ -1,4 +1,4 @@
-# Unreleased
+# v0.7.0
 
 - Add `--summary-only`, which writes the `--summary` file and suppresses the
   alignment BED on stdout, for a run that wants the zoom-out tier alone. It

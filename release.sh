@@ -31,8 +31,8 @@ printf '\033[1mreleasing maf2bed %s\033[0m\n' "$version"
 ok "working tree clean"
 
 branch=$(git rev-parse --abbrev-ref HEAD)
-[ "$branch" = master ] || die "on branch '$branch', expected master"
-ok "on master"
+[ "$branch" = main ] || die "on branch '$branch', expected main"
+ok "on main"
 
 if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
   die "tag $tag already exists -- did you forget to bump the version?"
